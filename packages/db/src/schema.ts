@@ -238,7 +238,9 @@ export const brains = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    unique("brains_tenant_subject_slug_unique").on(table.tenantId, table.subjectId, table.slug),
+    uniqueIndex("brains_tenant_subject_slug_unique")
+      .on(table.tenantId, table.subjectId, table.slug)
+      .where(sql`${table.deletionState} = 'active'`),
     unique("brains_tenant_id_unique").on(table.tenantId, table.id),
     unique("brains_tenant_subject_id_unique").on(table.tenantId, table.subjectId, table.id),
     index("brains_name_trgm_gin").using("gin", table.name.op("gin_trgm_ops")),
@@ -264,14 +266,19 @@ export const ingestSources = pgTable(
     brainId: text("brain_id").notNull(),
     kind: captureKind("kind").notNull(),
     content: text("content").notNull(),
+    summary: text("summary").notNull().default(""),
     bodyRef: text("body_ref"),
     bodyBytes: integer("body_bytes").notNull().default(0),
+    uncitedSince: timestamp("uncited_since", { withTimezone: true }),
+    bodyDroppedAt: timestamp("body_dropped_at", { withTimezone: true }),
+    bodyDeleteKeys: text("body_delete_keys").array().notNull().default(sql`'{}'::text[]`),
     contentHash: text("content_hash").notNull(),
     originRef: text("origin_ref"),
     label: text("label"),
     bucket: bucket("bucket").notNull().default("inbox"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     status: sourceStatus("status").notNull().default("pending"),
+    awaitingApproval: boolean("awaiting_approval").notNull().default(false),
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
     affectedPageIds: text("affected_page_ids").array().notNull().default(sql`'{}'::text[]`),
@@ -283,6 +290,12 @@ export const ingestSources = pgTable(
   },
   (table) => [
     unique("ingest_sources_tenant_id_unique").on(table.tenantId, table.id),
+    index("ingest_sources_retention_idx")
+      .on(table.tenantId, table.uncitedSince, table.id)
+      .where(sql`${table.bodyDroppedAt} IS NULL AND ${table.status} = 'completed'`),
+    index("ingest_sources_body_cleanup_idx")
+      .on(table.tenantId, table.id)
+      .where(sql`cardinality(${table.bodyDeleteKeys}) > 0`),
     index("ingest_sources_brain_created_idx").on(
       table.tenantId,
       table.subjectId,
@@ -450,6 +463,7 @@ export const pageSources = pgTable(
   },
   (table) => [
     index("page_sources_tenant_idx").on(table.tenantId),
+    index("page_sources_retention_idx").on(table.tenantId, table.ingestSourceId),
     foreignKey({
       columns: [table.tenantId, table.pageId],
       foreignColumns: [pages.tenantId, pages.id],
@@ -528,9 +542,17 @@ export const routingReviews = pgTable(
     bestGap: doublePrecision("best_gap"),
     status: reviewStatus("status").notNull().default("open"),
     resolution: text("resolution"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index("routing_reviews_tenant_brain_idx").on(table.tenantId, table.brainId),
+    index("routing_reviews_list_idx").on(
+      table.tenantId,
+      table.brainId,
+      table.status,
+      table.createdAt.desc(),
+      table.id,
+    ),
     foreignKey({
       columns: [table.tenantId, table.brainId, table.ingestSourceId],
       foreignColumns: [ingestSources.tenantId, ingestSources.brainId, ingestSources.id],
@@ -651,6 +673,7 @@ export const jobs = pgTable(
     type: text("type").notNull(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
     idempotencyKey: text("idempotency_key").notNull(),
+    traceContext: text("trace_context"),
     status: jobStatus("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
     maxAttempts: integer("max_attempts").notNull().default(5),
@@ -662,6 +685,11 @@ export const jobs = pgTable(
     unique("jobs_tenant_brain_id_unique").on(table.tenantId, table.brainId, table.id),
     unique("jobs_tenant_idempotency_unique").on(table.tenantId, table.idempotencyKey),
     index("jobs_status_available_idx").on(table.status, table.availableAt),
+    index("jobs_retention_source_idx").on(
+      table.tenantId,
+      table.brainId,
+      sql`(${table.payload}->>'sourceId')`,
+    ),
     foreignKey({
       columns: [table.tenantId, table.brainId],
       foreignColumns: [brains.tenantId, brains.id],
@@ -692,6 +720,32 @@ export const webhooks = pgTable(
   ],
 );
 
+export const webhookEvents = pgTable(
+  "webhook_events",
+  {
+    id: text("id").primaryKey(),
+    tenantId: uuid("tenant_id").notNull(),
+    brainId: text("brain_id").notNull(),
+    subjectId: uuid("subject_id").notNull(),
+    kind: text("kind").notNull(),
+    action: text("action"),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  },
+  (table) => [
+    unique("webhook_events_tenant_id_unique").on(table.tenantId, table.id),
+    index("webhook_events_tenant_brain_idx").on(table.tenantId, table.brainId),
+    check("webhook_events_kind", sql`${table.kind} IN ('change', 'connection', 'import')`),
+    check(
+      "webhook_events_action",
+      sql`(${table.kind} = 'change' AND ${table.action} IS NOT NULL) OR (${table.kind} <> 'change' AND ${table.action} IS NULL)`,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.subjectId, table.brainId],
+      foreignColumns: [brains.tenantId, brains.subjectId, brains.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const webhookDeliveries = pgTable(
   "webhook_deliveries",
   {
@@ -708,13 +762,18 @@ export const webhookDeliveries = pgTable(
   },
   (table) => [
     index("webhook_deliveries_tenant_idx").on(table.tenantId),
+    unique("webhook_deliveries_tenant_webhook_event_unique").on(
+      table.tenantId,
+      table.webhookId,
+      table.eventId,
+    ),
     foreignKey({
       columns: [table.tenantId, table.webhookId],
       foreignColumns: [webhooks.tenantId, webhooks.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [table.tenantId, table.eventId],
-      foreignColumns: [changeEvents.tenantId, changeEvents.id],
+      foreignColumns: [webhookEvents.tenantId, webhookEvents.id],
     }).onDelete("cascade"),
   ],
 );
@@ -732,7 +791,14 @@ export const idempotencyKeys = pgTable(
     responseBody: jsonb("response_body").$type<unknown>().notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
-  (table) => [primaryKey({ columns: [table.tenantId, table.scope, table.key] })],
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.scope, table.key] }),
+    index("idempotency_keys_retention_idx").on(
+      table.tenantId,
+      table.scope,
+      sql`(${table.responseBody}->>'id')`,
+    ),
+  ],
 );
 
 export const deletionOps = pgTable(

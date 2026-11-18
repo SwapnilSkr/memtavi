@@ -12,10 +12,12 @@
     "bootstrap": "bun src/bin/bootstrap.ts"
   },
   "dependencies": {
+    "@memtavi/core": "workspace:*",
     "@memtavi/db": "workspace:*",
     "@memtavi/llm": "workspace:*",
     "@memtavi/shared": "workspace:*",
     "@memtavi/storage": "workspace:*",
+    "diff": "9.0.0",
     "elysia": "^1.4.0",
     "pg": "^8.16.3"
   },

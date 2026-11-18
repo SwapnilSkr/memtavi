@@ -9,6 +9,7 @@ import {
   extractedFactSchema,
   type PatchResult,
 } from "@memtavi/core/compile/schemas";
+import { enqueueScoreSnapshot } from "@memtavi/db/health";
 import { chatCostUsd, embeddingCostUsd } from "@memtavi/llm/cost";
 import { type ChatResult, type EmbeddingResult, ProviderError } from "@memtavi/llm/provider";
 import { newId } from "@memtavi/shared/ids";
@@ -16,6 +17,7 @@ import { chunkKey, contentHash } from "@memtavi/storage/keys";
 import { StorageError } from "@memtavi/storage/types";
 import type { PoolClient } from "pg";
 import { assertBudget } from "./budget";
+import { applyReview } from "./review-apply";
 import { type JobContext, JobError, type RoutingEvent } from "./types";
 
 export const PAGE_BODY_MAX_CHARS = 6000;
@@ -26,6 +28,8 @@ interface SourceRow {
   subject_id: string;
   status: string;
   deleted_at: Date | null;
+  awaiting_approval: boolean;
+  body_dropped_at: Date | null;
   metadata: Record<string, unknown>;
 }
 
@@ -146,13 +150,24 @@ async function loadSource(
 > {
   const row = await db(ctx, async (client) => {
     const sources = await client.query<SourceRow>(
-      `SELECT content, body_ref, subject_id, status, deleted_at, metadata
-       FROM ingest_sources WHERE tenant_id = $1 AND brain_id = $2 AND id = $3`,
+      `SELECT s.content, s.body_ref, s.subject_id, s.status, s.deleted_at, s.metadata,
+         s.awaiting_approval, s.body_dropped_at
+       FROM ingest_sources s
+       JOIN brains b ON b.tenant_id = s.tenant_id AND b.id = s.brain_id
+         AND b.deletion_state = 'active'
+       WHERE s.tenant_id = $1 AND s.brain_id = $2 AND s.id = $3`,
       [ctx.job.tenantId, ctx.job.brainId, sourceId],
     );
     return sources.rows[0] ?? null;
   });
-  if (!row || row.deleted_at || row.status === "completed") return { outcome: "stop" };
+  if (
+    !row ||
+    row.deleted_at ||
+    row.body_dropped_at ||
+    row.awaiting_approval ||
+    row.status === "completed"
+  )
+    return { outcome: "stop" };
   const stage = stageOf(row.metadata ?? {}, row.status);
   if (stage === "completed") return { outcome: "stop" };
   const store = ctx.store;
@@ -970,21 +985,46 @@ async function embedStage(ctx: JobContext, sourceId: string): Promise<"stop" | "
        WHERE tenant_id = $1 AND ingest_source_id = $2 ORDER BY page_id`,
       [ctx.job.tenantId, sourceId],
     );
+    const claims = await client.query<{ claim: string }>(
+      `SELECT fact->>'claim' AS claim FROM extracted_facts
+       WHERE tenant_id = $1 AND brain_id = $2 AND source_id = $3
+       ORDER BY ordinal, id`,
+      [ctx.job.tenantId, ctx.job.brainId, sourceId],
+    );
+    const pageIds = affected.rows.map((row) => row.page_id);
     await client.query(
       `UPDATE ingest_sources SET status = 'completed', compiled_at = now(), affected_page_ids = $4,
-         metadata = metadata || $5::jsonb, last_error = NULL
+         metadata = metadata || $5::jsonb, last_error = NULL, summary = $6
        WHERE tenant_id = $1 AND brain_id = $2 AND id = $3`,
       [
         ctx.job.tenantId,
         ctx.job.brainId,
         sourceId,
-        affected.rows.map((row) => row.page_id),
+        pageIds,
         JSON.stringify({
           compileStage: "completed",
           compilerPrompts: { extract: promptVersion("extract"), patch: promptVersion("patch") },
         }),
+        claims.rows
+          .map((row) => row.claim)
+          .join("\n")
+          .slice(0, 4_000),
       ],
     );
+    if (pageIds.length > 0) {
+      await client.query(
+        `INSERT INTO jobs (tenant_id, brain_id, type, payload, idempotency_key)
+         VALUES ($1, $2, 'connections.discover', $3, $4)
+         ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+        [
+          ctx.job.tenantId,
+          ctx.job.brainId,
+          JSON.stringify({ brainId: ctx.job.brainId, pageIds }),
+          `connections:${sourceId}`,
+        ],
+      );
+    }
+    await enqueueScoreSnapshot(client, ctx.job.tenantId, ctx.job.brainId);
   });
   return "continue";
 }
@@ -1038,6 +1078,10 @@ export async function embedCapture(ctx: JobContext): Promise<void> {
 }
 
 export async function compileCapture(ctx: JobContext): Promise<void> {
+  if (ctx.job.type === "review.apply") {
+    await applyReview(ctx);
+    return;
+  }
   await guarded(async () => {
     const sourceId = payloadOf(ctx.job);
     await serialize(ctx, sourceId, async () => {

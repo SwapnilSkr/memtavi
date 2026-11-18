@@ -5,8 +5,33 @@ export const pagination = t.Object({
   offset: t.Optional(t.Numeric({ minimum: 0, multipleOf: 1, default: 0 })),
 });
 
-export const indexLimit = t.Object({
+const pageStatus = t.Union([
+  t.Literal("active"),
+  t.Literal("stale"),
+  t.Literal("contested"),
+  t.Literal("deprecated"),
+  t.Literal("archived"),
+]);
+
+export const pageListQuery = t.Object({
+  limit: t.Optional(t.Numeric({ minimum: 1, maximum: 200, multipleOf: 1, default: 50 })),
+  offset: t.Optional(t.Numeric({ minimum: 0, multipleOf: 1, default: 0 })),
+  status: t.Optional(pageStatus),
+});
+
+export const indexQuery = t.Object({
   limit: t.Optional(t.Numeric({ minimum: 1, maximum: 200, multipleOf: 1, default: 40 })),
+  offset: t.Optional(t.Numeric({ minimum: 0, multipleOf: 1, default: 0 })),
+  status: t.Optional(pageStatus),
+});
+
+export const scoreHistoryQuery = t.Object({
+  range: t.Optional(t.Union([t.Literal("7d"), t.Literal("30d"), t.Literal("90d")])),
+});
+
+export const diffQuery = t.Object({
+  from: t.Numeric({ minimum: 1, multipleOf: 1 }),
+  to: t.Optional(t.Numeric({ minimum: 1, multipleOf: 1 })),
 });
 
 export const searchQuery = t.Object({
@@ -18,6 +43,13 @@ export const searchQuery = t.Object({
 export const brainCreate = t.Object({
   name: t.String({ minLength: 1, maxLength: 200 }),
   slug: t.Optional(t.String({ minLength: 1 })),
+  description: t.Optional(t.String()),
+  projectId: t.Optional(t.Union([t.String({ format: "uuid" }), t.Null()])),
+  briefSettings: t.Optional(t.Record(t.String(), t.Unknown())),
+});
+
+export const brainUpdate = t.Object({
+  name: t.Optional(t.String({ minLength: 1, maxLength: 200 })),
   description: t.Optional(t.String()),
   projectId: t.Optional(t.Union([t.String({ format: "uuid" }), t.Null()])),
   briefSettings: t.Optional(t.Record(t.String(), t.Unknown())),
@@ -63,16 +95,15 @@ export const pageUpdate = t.Object({
   ),
   pinned: t.Optional(t.Boolean()),
   archived: t.Optional(t.Boolean()),
-  status: t.Optional(
-    t.Union([
-      t.Literal("active"),
-      t.Literal("stale"),
-      t.Literal("contested"),
-      t.Literal("deprecated"),
-      t.Literal("archived"),
-    ]),
-  ),
+  status: t.Optional(pageStatus),
   version: t.Optional(t.Integer({ minimum: 1 })),
+});
+
+export const pageResolve = t.Object({
+  note: t.String({ minLength: 1, maxLength: 2000 }),
+  title: t.Optional(t.String()),
+  summary: t.Optional(t.String()),
+  body: t.Optional(t.String()),
 });
 
 export const profileUpdate = t.Object({

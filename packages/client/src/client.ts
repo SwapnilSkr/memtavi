@@ -151,6 +151,8 @@ export interface IngestSource {
   bucket: Bucket;
   metadata: Record<string, unknown>;
   status: SourceStatus;
+  awaitingApproval?: boolean | undefined;
+  stored?: boolean | undefined;
   attempts: number;
   lastError: string | null;
   affectedPageIds: string[];
@@ -270,14 +272,21 @@ export interface Webhook {
   id: string;
   subjectId: string;
   url: string;
-  events: ChangeAction[];
+  events: WebhookEvent[];
   active: boolean;
   secret?: string | undefined;
 }
 
+export type WebhookEvent =
+  | ChangeAction
+  | "brain.page.updated"
+  | "brain.change.new"
+  | "brain.connection.new"
+  | "brain.import.progress";
+
 export interface WebhookCreate {
   url: string;
-  events: ChangeAction[];
+  events: WebhookEvent[];
 }
 
 export interface CreatedWebhook extends Webhook {
@@ -452,6 +461,8 @@ const sourceSchema = z.object({
   bucket: bucketSchema,
   metadata: z.record(z.string(), z.unknown()),
   status: sourceStatusSchema,
+  awaitingApproval: z.boolean().optional(),
+  stored: z.boolean().optional(),
   attempts: z.number(),
   lastError: z.string().nullable(),
   affectedPageIds: z.array(z.string()),
@@ -550,7 +561,15 @@ const webhookSchema = z.object({
   id: z.string(),
   subjectId: z.string(),
   url: z.string(),
-  events: z.array(changeActionSchema),
+  events: z.array(
+    z.enum([
+      ...changeActionSchema.options,
+      "brain.page.updated",
+      "brain.change.new",
+      "brain.connection.new",
+      "brain.import.progress",
+    ]),
+  ),
   active: z.boolean(),
   secret: z.string().optional(),
 });

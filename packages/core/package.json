@@ -5,12 +5,18 @@
   "type": "module",
   "exports": {
     "./compile/chunk": "./src/compile/chunk.ts",
+    "./compile/connect": "./src/compile/connect.ts",
+    "./compile/policies/crs": "./src/compile/policies/crs.ts",
     "./compile/schemas": "./src/compile/schemas.ts",
     "./compile/extract": "./src/compile/extract.ts",
     "./compile/policies/mws": "./src/compile/policies/mws.ts",
     "./compile/policies/pfs": "./src/compile/policies/pfs.ts",
     "./compile/patch": "./src/compile/patch.ts",
-    "./compile/prompts": "./src/compile/prompts.ts"
+    "./compile/prompts": "./src/compile/prompts.ts",
+    "./profile/budget": "./src/profile/budget.ts",
+    "./profile/suggestions": "./src/profile/suggestions.ts",
+    "./health/compute": "./src/health/compute.ts",
+    "./health/suggestions": "./src/health/suggestions.ts"
   },
   "dependencies": {
     "@memtavi/llm": "workspace:*",

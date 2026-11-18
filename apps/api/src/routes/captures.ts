@@ -1,12 +1,15 @@
 import { Elysia } from "elysia";
 import {
+  approveSource,
   createCapture,
   deleteSource,
   getSource,
   getSourceContent,
   listSources,
+  retrySource,
 } from "../lib/captures";
 import type { RouteConfig } from "../lib/config";
+import { requireRole } from "../lib/roles";
 import { captureCreate, pagination } from "../lib/schemas";
 import { auth } from "../middleware/auth";
 import { DomainError } from "../middleware/errors";
@@ -30,7 +33,7 @@ export function captureRoutes(config: RouteConfig) {
         const subject = subjectId(request);
         const key = idempotencyKey(request);
         const result = await scope(config, auth, subject, (client) =>
-          createCapture(client, config.store, auth, subject, params.brainId, body, key),
+          createCapture(client, config.store, auth, subject, params.brainId, body, key, config.now),
         );
         set.status = result.status;
         return result.body;
@@ -73,6 +76,27 @@ export function captureRoutes(config: RouteConfig) {
           params.sourceId,
         ),
       );
+    })
+    .post(
+      "/v1/brains/:brainId/sources/:sourceId/approve",
+      async ({ auth, request, params, set }) => {
+        const subject = subjectId(request);
+        requireRole(auth.role, "developer");
+        const source = await scope(config, auth, subject, (client) =>
+          approveSource(client, auth.tenantId, subject, params.brainId, params.sourceId),
+        );
+        set.status = 202;
+        return source;
+      },
+    )
+    .post("/v1/brains/:brainId/sources/:sourceId/retry", async ({ auth, request, params, set }) => {
+      const subject = subjectId(request);
+      requireRole(auth.role, "developer");
+      const source = await scope(config, auth, subject, (client) =>
+        retrySource(client, auth.tenantId, subject, params.brainId, params.sourceId),
+      );
+      set.status = 202;
+      return source;
     })
     .delete("/v1/brains/:brainId/sources/:sourceId", async ({ auth, request, params, set }) => {
       const subject = subjectId(request);

@@ -173,7 +173,7 @@ describe.skipIf(!ownerUrl || !appUrl)("worker job engine and capture.ingest", ()
       status: string;
     }>(
       `SELECT type, payload, idempotency_key, status FROM jobs
-       WHERE tenant_id = $1 AND type = 'capture.extract'`,
+       WHERE tenant_id = $1 AND type = 'capture.compile'`,
       [tenantId],
     );
     return result.rows;
@@ -377,7 +377,7 @@ describe.skipIf(!ownerUrl || !appUrl)("worker job engine and capture.ingest", ()
     const compile = await compileJobs();
     expect(compile).toHaveLength(1);
     expect(compile[0]?.payload).toEqual({ sourceId, brainId });
-    expect(compile[0]?.idempotency_key).toBe(`extract:${sourceId}`);
+    expect(compile[0]?.idempotency_key).toBe(`compile:${sourceId}`);
     expect(compile[0]?.status).toBe("pending");
 
     expect(await instance.runOnce()).toBe(false);
