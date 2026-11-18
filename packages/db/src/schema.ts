@@ -330,6 +330,39 @@ export const sourceChunks = pgTable(
   ],
 );
 
+export const extractedFacts = pgTable(
+  "extracted_facts",
+  {
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    id: uuid("id").primaryKey().defaultRandom(),
+    brainId: text("brain_id").notNull(),
+    sourceId: text("source_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    fact: jsonb("fact").$type<Record<string, unknown>>().notNull(),
+    embedding: vector("embedding", { dimensions: 1536 }),
+    routeAction: text("route_action"),
+    pageId: text("page_id"),
+  },
+  (table) => [
+    uniqueIndex("extracted_facts_source_ordinal_unique").on(
+      table.tenantId,
+      table.sourceId,
+      table.ordinal,
+    ),
+    index("extracted_facts_tenant_idx").on(table.tenantId),
+    check(
+      "extracted_facts_route_action_check",
+      sql`${table.routeAction} IS NULL OR ${table.routeAction} IN ('place', 'review', 'new', 'split', 'applied')`,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.brainId, table.sourceId],
+      foreignColumns: [ingestSources.tenantId, ingestSources.brainId, ingestSources.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const pages = pgTable(
   "pages",
   {

@@ -32,7 +32,7 @@ const STORE_SQL = `
 
 const ENQUEUE_SQL = `
   INSERT INTO jobs (tenant_id, brain_id, type, payload, idempotency_key, max_attempts)
-  VALUES ($1, $2, 'capture.compile', $3, $4, 5)
+  VALUES ($1, $2, 'capture.extract', $3, $4, 5)
   ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 `;
 
@@ -92,32 +92,29 @@ async function storeFetched(
 
 export async function ingestCapture({
   job,
-  client,
   store,
   fetchDocument,
+  withTenant,
 }: JobContext): Promise<void> {
+  if (!withTenant) throw new JobError("permanent", "Tenant scope is required");
   const { sourceId, brainId } = payloadOf(job.payload);
-  const result = await client.query<SourceRow>(SOURCE_SQL, [job.tenantId, brainId, sourceId]);
-  const source = result.rows[0];
+  const source = await withTenant(job.tenantId, async (client) => {
+    const result = await client.query<SourceRow>(SOURCE_SQL, [job.tenantId, brainId, sourceId]);
+    return result.rows[0] ?? null;
+  });
   if (!source) throw new JobError("permanent", "Source not found");
-
-  if (source.kind === "url") {
-    await storeFetched(
-      client,
-      store,
+  const fetched = source.kind === "url" ? await fetchDocument(source.content) : null;
+  await withTenant(job.tenantId, async (client) => {
+    if (fetched) {
+      await storeFetched(client, store, job.tenantId, brainId, sourceId, fetched);
+    } else {
+      await client.query(COMPILING_SQL, [job.tenantId, brainId, sourceId]);
+    }
+    await client.query(ENQUEUE_SQL, [
       job.tenantId,
       brainId,
-      sourceId,
-      await fetchDocument(source.content),
-    );
-  } else {
-    await client.query(COMPILING_SQL, [job.tenantId, brainId, sourceId]);
-  }
-
-  await client.query(ENQUEUE_SQL, [
-    job.tenantId,
-    brainId,
-    JSON.stringify({ sourceId, brainId }),
-    `compile:${sourceId}`,
-  ]);
+      JSON.stringify({ sourceId, brainId }),
+      `extract:${sourceId}`,
+    ]);
+  });
 }

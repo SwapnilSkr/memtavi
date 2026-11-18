@@ -163,8 +163,10 @@
       "name": "@memtavi/isolation-tests",
       "version": "0.0.0",
       "dependencies": {
+        "@memtavi/api": "workspace:*",
         "@memtavi/db": "workspace:*",
         "@memtavi/shared": "workspace:*",
+        "@memtavi/storage": "workspace:*",
         "pg": "^8.16.3",
       },
       "devDependencies": {

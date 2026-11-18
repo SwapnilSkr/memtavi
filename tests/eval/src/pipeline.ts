@@ -208,22 +208,23 @@ export class EvalPipeline {
       const routing: RoutingEvent[] = [];
       job.attempts = attempt + 1;
       try {
-        await withTenant(this.app, this.tenantId, this.subjectId, async (client) => {
-          const context: JobContext = {
-            job,
-            client: client as unknown as JobContext["client"],
-            store: this.store,
-            fetchDocument: async () => {
-              throw new Error("Network is forbidden during eval");
-            },
-            compiler: this.compiler,
-            recordUsage: async (usage) => {
-              await this.onUsage(usage);
-            },
-            onRouting: (event) => routing.push(event),
-          };
-          await compileCapture(context);
-        });
+        const context: JobContext = {
+          job,
+          store: this.store,
+          fetchDocument: async () => {
+            throw new Error("Network is forbidden during eval");
+          },
+          withTenant: (tenantId, fn) =>
+            withTenant(this.app, tenantId, this.subjectId, async (client) =>
+              fn(client as unknown as NonNullable<JobContext["client"]>),
+            ),
+          compiler: this.compiler,
+          recordUsage: async (usage) => {
+            await this.onUsage(usage);
+          },
+          onRouting: (event) => routing.push(event),
+        };
+        await compileCapture(context);
         for (const event of routing) onRouting(event);
         return;
       } catch (error) {

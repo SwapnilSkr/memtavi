@@ -8,7 +8,7 @@ import {
 } from "@memtavi/fetch";
 import type { ObjectStore } from "@memtavi/storage/types";
 import type { PoolClient } from "pg";
-import { compileCapture } from "./compile";
+import { compileCapture, embedCapture, extractCapture, patchCapture } from "./compile";
 import { ingestCapture } from "./ingest";
 import {
   type ClaimedJob,
@@ -129,6 +129,9 @@ export function createWorker(config: WorkerConfig): Worker {
 
   const handlers = config.handlers ?? {
     "capture.ingest": ingestCapture,
+    "capture.extract": extractCapture,
+    "capture.patch": patchCapture,
+    "capture.embed": embedCapture,
     "capture.compile": compileCapture,
     "webhook.deliver": deliverWebhook,
   };
@@ -167,40 +170,37 @@ export function createWorker(config: WorkerConfig): Worker {
     const handler = handlers[job.type];
     try {
       if (!handler) throw new JobError("permanent", "Unknown job type");
-      await withTenant(job.tenantId, (client) =>
-        handler({
-          job,
-          client,
-          store,
-          fetchDocument,
-          withTenant,
-          postJson,
-          ...(config.webhookSecretKey === undefined
-            ? {}
-            : { webhookSecretKey: config.webhookSecretKey }),
-          compiler: config.compiler,
-          recordUsage: async (usage) => {
-            await withTenant(job.tenantId, (usageClient) =>
-              usageClient.query(
-                `INSERT INTO usage_ledger
+      await handler({
+        job,
+        store,
+        fetchDocument,
+        withTenant,
+        postJson,
+        ...(config.webhookSecretKey === undefined
+          ? {}
+          : { webhookSecretKey: config.webhookSecretKey }),
+        compiler: config.compiler,
+        recordUsage: async (usage) => {
+          await withTenant(job.tenantId, (usageClient) =>
+            usageClient.query(
+              `INSERT INTO usage_ledger
                (tenant_id, brain_id, job_id, provider, model, kind, input_tokens, output_tokens, cost_usd)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-                [
-                  job.tenantId,
-                  job.brainId,
-                  job.id,
-                  usage.provider,
-                  usage.model,
-                  usage.kind,
-                  usage.inputTokens,
-                  usage.outputTokens,
-                  usage.costUsd,
-                ],
-              ),
-            );
-          },
-        }),
-      );
+              [
+                job.tenantId,
+                job.brainId,
+                job.id,
+                usage.provider,
+                usage.model,
+                usage.kind,
+                usage.inputTokens,
+                usage.outputTokens,
+                usage.costUsd,
+              ],
+            ),
+          );
+        },
+      });
       await withTenant(job.tenantId, (client) =>
         client.query(COMPLETE_SQL, [job.tenantId, job.id]),
       );
@@ -217,7 +217,13 @@ export function createWorker(config: WorkerConfig): Worker {
       const failure = classify(error);
       const dead = failure.kind === "permanent" || job.attempts >= job.maxAttempts;
       try {
-        if (job.type === "capture.compile" && typeof job.payload.sourceId === "string") {
+        if (
+          (job.type === "capture.compile" ||
+            job.type === "capture.extract" ||
+            job.type === "capture.patch" ||
+            job.type === "capture.embed") &&
+          typeof job.payload.sourceId === "string"
+        ) {
           await withTenant(job.tenantId, (client) =>
             client.query(
               `UPDATE ingest_sources SET status = 'failed', last_error = $4

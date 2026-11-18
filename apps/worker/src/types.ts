@@ -23,7 +23,7 @@ export interface ClaimedJob {
 
 export interface JobContext {
   job: ClaimedJob;
-  client: PoolClient;
+  client?: PoolClient;
   store: ObjectStore;
   fetchDocument: (url: string) => Promise<FetchedDocument>;
   withTenant?: typeof withTenant;

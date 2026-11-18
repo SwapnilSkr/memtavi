@@ -1333,19 +1333,23 @@ describe("capture.compile", () => {
     ).toBe("dead");
   });
 
-  test("embedding failures roll back page writes, preserve cost, and retry without duplicates", async () => {
+  test("an embedding timeout keeps the page and retries the embedding only", async () => {
     failPageEmbedding = true;
     await capture();
     await worker().runOnce();
     expect(await counts()).toEqual({
-      pages: 0,
-      versions: 0,
-      sources: 0,
-      events: 0,
+      pages: 1,
+      versions: 1,
+      sources: 1,
+      events: 1,
       embeddings: 0,
       ledger: 2,
       reviews: 0,
     });
+    expect(
+      (await owner.query("SELECT status FROM jobs WHERE id = $1", [jobId])).rows[0]?.status,
+    ).toBe("pending");
+    const chats = provider.calls.filter((call) => call.kind === "chat");
     failPageEmbedding = false;
     await owner.query("UPDATE jobs SET available_at = now() WHERE id = $1", [jobId]);
     await worker().runOnce();
@@ -1355,12 +1359,14 @@ describe("capture.compile", () => {
       sources: 1,
       events: 1,
       embeddings: 1,
-      ledger: 5,
+      ledger: 3,
       reviews: 0,
     });
-    const extractions = provider.calls.filter((call) => call.kind === "chat");
-    expect(extractions).toHaveLength(2);
-    expect(extractions[0]?.request.messages).toEqual(extractions[1]?.request.messages);
+    expect(provider.calls.filter((call) => call.kind === "chat")).toEqual(chats);
+    expect(
+      (await owner.query("SELECT status FROM ingest_sources WHERE id = $1", [sourceId])).rows[0]
+        ?.status,
+    ).toBe("completed");
   });
 
   test("slug collisions get a deterministic suffix and candidates never mix models", async () => {

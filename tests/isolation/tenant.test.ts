@@ -28,6 +28,7 @@ describe.skipIf(!ownerUrl || !appUrl)("tenant isolation", () => {
     "briefs",
     "webhook_deliveries",
     "memory_settings",
+    "extracted_facts",
   ] as const;
   const embedding = JSON.stringify(Array.from({ length: 1536 }, () => 0));
   const owner = new Pool({ connectionString: ownerUrl });
@@ -143,6 +144,10 @@ describe.skipIf(!ownerUrl || !appUrl)("tenant isolation", () => {
         await client.query(
           "INSERT INTO routing_reviews (tenant_id, brain_id, ingest_source_id, fact, candidate_page_ids) VALUES ($1, $2, $3, '{}', $4)",
           [fixture.tenant, fixture.brain, fixture.source, [fixture.page]],
+        );
+        await client.query(
+          'INSERT INTO extracted_facts (tenant_id, brain_id, source_id, ordinal, fact) VALUES ($1, $2, $3, 0, \'{"claim":"fixture"}\')',
+          [fixture.tenant, fixture.brain, fixture.source],
         );
       }
       await client.query("COMMIT");
