@@ -58,7 +58,34 @@ The test database has no tenants, so the rehearsal created two temporary tenants
 
 ### What these numbers mean
 
-They prove fidelity: schema, row counts, migration ledger, RLS enablement, policy count, extension set, app-role grants and tenant isolation all survive a custom-format dump and restore. They do **not** measure a production-sized restore. The test database is schema-only (108 KiB), so treat 0.37–0.44 s as a floor, not a production RTO. Re-run the rehearsal against a seeded copy with production-shaped page and embedding counts before promising a number; the search benchmark's 10k-page shape is roughly 100 MB and is the cheapest realistic stand-in available.
+They prove fidelity: schema, row counts, migration ledger, RLS enablement, policy count, extension set, app-role grants and tenant isolation all survive a custom-format dump and restore. They do **not** measure a production-sized restore. The test database is schema-only (108 KiB), so treat 0.37–0.44 s as a floor, not a production RTO. The 10k-page run below is the next measurement; it is still one machine and one synthetic shape.
+
+## Rehearsal — 2026-11-18, 10k pages
+
+Same machine, same PostgreSQL 18.6, same script. The source was `memtavi_test` after `bun tests/bench/search.ts --pages 10000 --queries 1 --warmup 0 --keep`. That seed writes 10,000 pages and 10,000 embeddings of `text-embedding-3-small` (1536 dimensions). Every embedding is the same vector, so a custom-format dump compresses it. On disk before the dump, `pages` was 14,794,752 bytes and `page_embeddings` was 85,606,400 bytes. The dump was 1,646,703 bytes. This is not the size of 10,000 distinct embeddings.
+
+One run:
+
+| Phase | Seconds |
+|---|---|
+| Dump (`pg_dump -Fc --no-owner`) | 0.766 |
+| Drop/create restore database | 0.134 |
+| Restore (`pg_restore --no-owner --exit-on-error`) | 1.781 |
+| Verification + RLS smoke | 0.217 |
+| RTO (create + restore + verify) | 2.132 |
+
+| Check | Result |
+|---|---|
+| Public base tables | 32 / 32, identical per-table row counts |
+| Applied migrations | 18 / 18 |
+| RLS-enabled tables | 29 / 29 |
+| RLS policies | 29 / 29 |
+| Extensions | `citext`, `pg_trgm`, `plpgsql`, `unaccent`, `vector` |
+| Grants to `memtavi_app` | 113 privileges across 29 tables |
+| Mismatches | 0 |
+| RLS smoke | pass. Tenant A: 5 own rows, 0 foreign. Tenant B (the 10k brain): 10,000 own pages, 0 foreign. No tenant set: 0 |
+
+The bench tenant was deleted from `memtavi_test` after the run. The restore database was dropped by the script.
 
 ### Rehearsal preconditions
 
@@ -188,13 +215,13 @@ Never restore over the live database. Restore into a new database, verify it, an
 ## Honest RPO and RTO
 
 - **RPO: 24 hours.** The nightly dump is the only recovery point. A failure at 23:59 can lose the day's writes. There is no WAL archiving and no PITR, so there is no smaller recovery point today. The weekly and monthly copies improve retention, not RPO.
-- **RTO: measured at 0.373–0.420 s for a 108 KiB schema-only database on the machine above.** That is the rehearsal's create + restore + verify + smoke path, and it is not a production figure. A production RTO also includes choosing and downloading the dump, provisioning a database large enough, restoring a production-sized data set, verification, the RLS smoke, and the traffic switch. Until the rehearsal is repeated against production-shaped data, the production RTO is **unmeasured**; do not publish a number.
+- **RTO: 0.373–0.440 s for the 108 KiB schema-only database, and 2.132 s for one 10k-page restore on the same machine.** The 10k dump was 1.6 MB because every embedding was identical; the embeddings relation on disk was 85.6 MB. A production RTO also includes choosing and downloading the dump, provisioning a database, verification, the RLS smoke, and the traffic switch. Do not publish either figure as a production RTO.
 
 Not covered:
 
 - **PITR / WAL archiving.** No `archive_command`, no WAL shipping, no `pg_basebackup`. A logical corruption discovered after a dump is in place cannot be rolled back to a point between dumps.
 - **Cross-region failover.** The off-account copy is a cold copy, not a running standby. RTO in the DR account includes provisioning a cluster, restoring, and changing DNS or connection strings.
-- **Restore drills at production size.** Only the schema-only rehearsal has been run. Add a scheduled drill against a seeded copy and record its numbers; otherwise the first real restore is the test.
+- **Restore drills at production size.** The 10k-page drill used one repeated embedding vector. Repeat it with distinct embeddings before treating the dump size or the 2.132 s RTO as representative.
 - **Media objects.** Source bodies and exports live in S3, not in Postgres. Their recovery depends on bucket versioning and the lifecycle rules in `infra/README.md`, not on this dump.
 - **Secrets.** The backup role's credentials, the KMS key policy and the ability to install extensions are out of band. A restore that cannot get those is not a restore.
 - **Encryption keys.** Losing the backup KMS key loses every object even though the bytes are present. Pin the key policy and test a decrypt in the DR account.

@@ -11,7 +11,7 @@ Ordered by product value per unit of risk. Remove items as they land.
 
 ## Phase 5, hardening
 
-- ~~Backup/restore rehearsal~~ (schema-only pass, 0.38 s RTO); still run it against the 10k-page shape for a real production RTO.
+- ~~Backup/restore rehearsal~~ (schema-only RTO 0.37–0.44 s; one 10k-page run, RTO 2.132 s, dump 1.6 MB because the embeddings were identical). Repeat with distinct embeddings before using the number.
 
 ## Product gaps
 
